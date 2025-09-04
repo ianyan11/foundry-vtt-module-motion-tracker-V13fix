@@ -55,7 +55,10 @@
 	background-size: 28px;
 }
 
-#controls ol.control-tools > li img.control-tool-motion-tracker-img
+#controls ol.control-tools > li img.control-tool-motion-tracker-img,
+#controls ol > li img.control-tool-motion-tracker-img,
+#controls .scene-control img.control-tool-motion-tracker-img,
+#controls li[data-tool='motion-tracker'] img.control-tool-motion-tracker-img
 {
 	width: 36px;
 	height: 36px;

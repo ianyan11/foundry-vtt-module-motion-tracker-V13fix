@@ -9,40 +9,92 @@ function hasAdminRights()
 }
 
 /**
-     * Render Scene Controls Hook
+ * Add Scene Control Button using the proper API for V13+
+ */
+Hooks.on("getSceneControlButtons", (controls) => {
+	if(hasAdminRights())
+	{
+		// Find or create a tools group (or add to existing one)
+		let toolsGroup = controls.find(c => c.name === "token");
+		if (!toolsGroup) {
+			toolsGroup = controls.find(c => c.name === "basic");
+		}
+		
+		if (toolsGroup) {
+			toolsGroup.tools.push({
+				name: "motion-tracker",
+				title: game.i18n.localize("MOTIONTRACKER.controlButton") || "Motion Tracker",
+				icon: "fas fa-radar",
+				visible: true,
+				onClick: () => {
+					game.motion_tracker.toggle({});
+				},
+				button: true
+			});
+		}
+	}
+});
+
+/**
+     * Render Scene Controls Hook (fallback for V12 and manual styling)
      */
 Hooks.on("renderSceneControls", async (app, html, data) => {
 	if(hasAdminRights())
 	{
-		const controlButtonIcon = `${settings.PATH}/textures/motion_tracker_ico.webp`;
-		const mtButtonHtml = await renderTemplate(`${settings.TEMPLATE_PATH}/menu_button.html`, {controlButtonIcon});
+		// Look for our button added via getSceneControlButtons first
+		let mtButton = html.find("li[data-tool='motion-tracker']");
 		
-		const mainControls = html.find(".control-tools.main-controls");
-
-		if (!mainControls?.length) return;
-
-		mainControls.append(mtButtonHtml);
-		const mtButton = html.find(".control-tools.main-controls li[data-control='motion-tracker']");
-		
-		mtButton
-			.on("click", event => {
-				const mtButton = html.find(".control-tools.main-controls li[data-control='motion-tracker']");
-
-				game.motion_tracker.openCloseListeners.push(function(_isOpen){
-					if(_isOpen)
-					{
-						mtButton.addClass('active');
-					}
-					else
-					{
-						mtButton.removeClass('active');
-					}
-				});
-				game.motion_tracker.toggle({});
+		// If not found via API, try manual injection for older versions
+		if (!mtButton?.length) {
+			const controlButtonIcon = `${settings.PATH}/textures/motion_tracker_ico.webp`;
+			const mtButtonHtml = await renderTemplate(`${settings.TEMPLATE_PATH}/menu_button.html`, {controlButtonIcon});
+			
+			// Try multiple selectors for different Foundry versions
+			let mainControls = html.find(".control-tools.main-controls");
+			if (!mainControls?.length) {
+				mainControls = html.find("ol.main-controls");
 			}
-			)
-			//.on("contextmenu", event => ui.resetPosition(event))
-		;
+			if (!mainControls?.length) {
+				mainControls = html.find("#controls .control-tools");
+			}
+
+			if (mainControls?.length) {
+				mainControls.append(mtButtonHtml);
+				mtButton = html.find("li[data-control='motion-tracker']");
+			}
+		}
+		
+		// Apply custom icon styling
+		if (mtButton?.length) {
+			// Replace the default icon with our custom image
+			const iconElement = mtButton.find("i");
+			const imgElement = mtButton.find("img.control-tool-motion-tracker-img");
+			
+			if (iconElement?.length && !imgElement?.length) {
+				iconElement.after(`<img src="${settings.PATH}/textures/motion_tracker_ico.webp" class="control-tool-motion-tracker-img">`);
+				iconElement.hide();
+			}
+			
+			// Ensure click handler is properly attached
+			mtButton
+				.off("click.motiontracker") // Remove any existing handlers
+				.on("click.motiontracker", event => {
+					event.preventDefault();
+					event.stopPropagation();
+
+					game.motion_tracker.openCloseListeners.push(function(_isOpen){
+						if(_isOpen)
+						{
+							mtButton.addClass('active');
+						}
+						else
+						{
+							mtButton.removeClass('active');
+						}
+					});
+					game.motion_tracker.toggle({});
+				});
+		}
 	}
 	return;
 });
