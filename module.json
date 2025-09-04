@@ -4,7 +4,7 @@
   "version": "1.5.2",
   "compatibility": {
     "minimum": "11",
-    "verified": "12"
+    "verified": "13"
   },
   "esmodules": [
     "scripts/motion_tracker.js"
