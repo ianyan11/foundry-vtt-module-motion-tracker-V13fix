@@ -263,3 +263,26 @@
 	background-size: 16px;
 	margin-right: 5px;
 }
+
+/* Floating fallback button */
+body.motion-tracker-noselect, body.motion-tracker-noselect * { user-select: none !important; }
+#motion-tracker-floating-btn.motion-tracker-fab {
+	position: absolute;
+	top: 180px;
+	left: 10px;
+	width: 36px;
+	height: 36px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(30,30,30,0.85);
+	border: 1px solid #555;
+	border-radius: 6px;
+	cursor: pointer;
+	z-index: 1000;
+	box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+	transition: background .15s, box-shadow .15s;
+}
+#motion-tracker-floating-btn.motion-tracker-fab:hover { background: rgba(60,60,60,0.9); }
+#motion-tracker-floating-btn.motion-tracker-fab.active { outline: 2px solid #3fa9ff; }
+#motion-tracker-floating-btn.motion-tracker-fab i { font-size: 18px; line-height: 1; }

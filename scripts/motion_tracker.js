@@ -1,97 +1,145 @@
 import * as settings from './settings.js';
 import {MotionTrackerDevice} from './motion_tracker_device.js'
 
-console.log("Motion Tracker Module Loaded");
+console.log('MotionTracker: Module Loaded');
 
-function hasAdminRights()
-{
-	return game.user.isGM || !game.settings.get(settings.REGISTER_CODE, 'gmOnly');
+// Expose device class early for settings form (avoids undefined themelist)
+if(!globalThis.MotionTrackerDevice) globalThis.MotionTrackerDevice = MotionTrackerDevice;
+
+function mtDebug(msg, ...rest) { try { console.log(`MotionTracker: ${msg}`, ...rest); } catch(_) {} }
+
+// Centralized audio path migration (handles legacy folder renames or moved assets)
+function migrateAudioPaths(contextLabel = 'ready-hook') {
+	try {
+		mtDebug(`migrateAudioPaths start (${contextLabel})`);
+		const moduleId = settings.REGISTER_CODE;
+		if(!game?.settings) { mtDebug('migrateAudioPaths aborted: game.settings unavailable'); return false; }
+		let cfg = game.settings.get(moduleId, 'settings');
+		if(!cfg) { mtDebug('migrateAudioPaths: no settings object found'); return false; }
+		if(!cfg.audio) { mtDebug('migrateAudioPaths: cfg.audio missing'); return false; }
+		const soundKeys = ['wave','close','medium','far'];
+		const changed = [];
+		const validPrefix = settings.PATH; // e.g. modules/motion_tracker/
+		const fallbackFilenames = {
+			wave: 'motion_tracker_wave.ogg',
+			close: 'motion_tracker_ping_close.ogg',
+			medium: 'motion_tracker_ping_medium.ogg',
+			far: 'motion_tracker_ping_far.ogg'
+		};
+		soundKeys.forEach(k => {
+			try {
+				const entry = cfg.audio[k];
+				if(!entry) { mtDebug(`migrateAudioPaths: audio entry missing for key ${k}`); return; }
+				const original = entry.src;
+				if(!original) { mtDebug(`migrateAudioPaths: empty src for ${k}`); return; }
+				const fileName = original.split('/').pop();
+				// If already correct prefix & file exists keep it
+				if(original.startsWith(validPrefix)) { mtDebug(`migrateAudioPaths: ${k} already valid -> ${original}`); return; }
+				// If filename not one of known, keep but log
+				if(!Object.values(fallbackFilenames).includes(fileName)) { mtDebug(`migrateAudioPaths: ${k} unknown filename kept -> ${original}`); return; }
+				// Compute new expected path
+				const newSrc = settings.moduleAsset(`sounds/${fileName}`);
+				entry.src = newSrc;
+				changed.push({key:k, from:original, to:newSrc});
+			} catch(inner) { mtDebug(`migrateAudioPaths: error processing key ${k}`, inner); }
+		});
+		if(changed.length>0) {
+			mtDebug('migrateAudioPaths: changes detected', changed);
+			// Persist updated settings
+			game.settings.set(moduleId, 'settings', cfg).then(()=> {
+				mtDebug('migrateAudioPaths: settings saved');
+				try { game.motion_tracker?.onSettingsChange(cfg); } catch(e) { mtDebug('migrateAudioPaths: onSettingsChange failed', e); }
+			}).catch(e=> mtDebug('migrateAudioPaths: failed to save settings', e));
+			return true;
+		} else {
+			mtDebug('migrateAudioPaths: no changes required');
+		}
+	} catch(err) { mtDebug('migrateAudioPaths: fatal error', err); }
+	return false;
 }
 
+function hasAdminRights() {
+	// Allow any user with at least Assistant role when gmOnly is enabled; otherwise everyone.
+	try {
+		const gmOnly = game.settings.get(settings.REGISTER_CODE, 'gmOnly');
+		const isPrivileged = game.user?.hasRole?.(CONST.USER_ROLES.ASSISTANT);
+		const allowed = isPrivileged || !gmOnly;
+		mtDebug(`hasAdminRights -> gmOnly=${gmOnly} userRole=${game.user?.role} privileged=${isPrivileged} allowed=${allowed}`);
+		return allowed;
+	} catch(e) { mtDebug('hasAdminRights error', e); return true; }
+}
+
+// Disabled control group functions - using legacy renderSceneControls for original button placement
+// function buildMotionTrackerTool() { ... }
+// function injectMotionTrackerTool(controls) { ... }  
+// function ensureDedicatedMotionTrackerGroup(controls) { ... }
+
+// Disabled: v13 control group injection - prioritizing legacy renderSceneControls method for original button placement
+// Hooks.on("getSceneControlButtons", controls => {
+// 	try {
+// 		if(!hasAdminRights()) return;
+// 		// Normalize if wrapper provides object
+// 		if(controls?.controls && Array.isArray(controls.controls)) controls = controls.controls;
+// 		if(!Array.isArray(controls)) { mtDebug('getSceneControlButtons received non-array, skipping'); return; }
+// 		const added = injectMotionTrackerTool(controls);
+// 		const groupAdded = ensureDedicatedMotionTrackerGroup(controls);
+// 		if(added) mtDebug('Tool added via getSceneControlButtons');
+// 		if(groupAdded) mtDebug('Dedicated motiontracker group ensured');
+// 	} catch(err) { console.warn('MotionTracker: failed to inject scene control button', err); }
+// });
+
 /**
-     * Render Scene Controls Hook
+     * Render Scene Controls Hook - Primary method for button placement
      */
 Hooks.on("renderSceneControls", async (app, html, data) => {
+	// Some v13 contexts may pass a plain HTMLElement instead of a jQuery object
+	if(html && typeof html.find !== 'function') {
+		try { html = $(html); } catch(e) { return; }
+	}
+	
 	if(hasAdminRights())
 	{
-		const controlButtonIcon = `${settings.PATH}/textures/motion_tracker_ico.webp`;
-		const mtButtonHtml = await renderTemplate(`${settings.TEMPLATE_PATH}/menu_button.html`, {controlButtonIcon});
+		const controlButtonIcon = `${settings.PATH}textures/motion_tracker_ico.webp`;
+		const mtButtonHtml = await renderTemplate(`${settings.templatePath()}/menu_button.html`, {controlButtonIcon});
 		
-		const mainControls = html.find(".control-tools.main-controls");
+		// Try v13-specific selectors first, then fallback to older ones
+		let targetControls = html.find?.('#scene-controls-layers'); // v13 layers menu
+		if (!targetControls?.length) {
+			targetControls = html.find?.('menu'); // Any menu
+		}
+		if (!targetControls?.length) {
+			targetControls = html.find?.('.control-tools.main-controls'); // v12 fallback
+		}
 
-		if (!mainControls?.length) return;
+		if (!targetControls?.length) {
+			return; // No suitable container found
+		}
 
-		mainControls.append(mtButtonHtml);
-		const mtButton = html.find(".control-tools.main-controls li[data-control='motion-tracker']");
+		// Don't add button if it already exists
+		const existing = html.find("button[data-control='motion-tracker']");
+		if (existing.length > 0) {
+			return; // Button already exists
+		}
+
+		targetControls.append(mtButtonHtml);
+		const mtButton = html.find("button[data-control='motion-tracker']");
 		
-		mtButton
-			.on("click", event => {
-				const mtButton = html.find(".control-tools.main-controls li[data-control='motion-tracker']");
-
-				game.motion_tracker.openCloseListeners.push(function(_isOpen){
-					if(_isOpen)
-					{
-						mtButton.addClass('active');
-					}
-					else
-					{
-						mtButton.removeClass('active');
-					}
-				});
-				game.motion_tracker.toggle({});
-			}
-			)
-			//.on("contextmenu", event => ui.resetPosition(event))
-		;
+		// Set initial active state
+		if (game.motion_tracker?.window?.rendered) {
+			mtButton.addClass('active');
+		}
+		
+		mtButton.on("click", event => {
+			event.preventDefault();
+			game.motion_tracker?.toggle();
+			// Re-render controls to update active state
+			setTimeout(() => ui.controls?.render(true), 50);
+		});
 	}
 	return;
 });
 
-Hooks.on('init', ()=>
-{
-	settings.registerSettings((data)=>
-	{
-		if(game.motion_tracker)
-		{
-			game.motion_tracker.resize(data);
-		}
-	});
-
-	if(game.motion_tracker===undefined || game.motion_tracker===null)
-	{
-		game.motion_tracker = new MotionTracker();
-	}
-
-	// handle bars helpers
-	// if equal
-	Handlebars.registerHelper('ife', function (v1, v2, options) {
-		if (v1 === v2) return options.fn(this);
-		else return options.inverse(this);
-	});
-});
-
-Hooks.on('ready', ()=>
-{
-	console.log('Motion Tracker Module <ready> hook');
-	
-	CONFIG.statusEffects.push(MotionTrackerDevice.STATUS_MOTIONLESS);
-});
-
-Hooks.on('updatePlayer', () =>
-{
-	if(game.motion_tracker)
-	{
-		game.motion_tracker._onPlayerUpdate();
-	}
-});
-
-Hooks.on('controlToken', (_token) =>
-{
-	if(game.motion_tracker)
-	{
-		game.motion_tracker._onControlToken(_token);
-	}
-});
+// Hook registration moved to end of file after class definitions
 
 /**
  * Main class to handle Motion Tracker Device.
@@ -109,7 +157,7 @@ Hooks.on('controlToken', (_token) =>
 				theme: 'M314',
 				useFakeSignals: false,
 				applyScreenGlitch: false,
-				enableFastTokenChange: false,
+				enableFastTokenChange: true,  // Enable by default for better UX
 				enableInverseStatus: false
 			},
 			rendering:
@@ -120,10 +168,10 @@ Hooks.on('controlToken', (_token) =>
 			{
 				muted: true,
 				volume: 1.,
-				wave: {volume: 1., src: 'modules/motion_tracker/sounds/motion_tracker_wave.ogg'},
-				close: {volume: 1., src: 'modules/motion_tracker/sounds/motion_tracker_ping_close.ogg'},
-				medium: {volume: 1., src: 'modules/motion_tracker/sounds/motion_tracker_ping_medium.ogg'},
-				far: {volume: 1., src: 'modules/motion_tracker/sounds/motion_tracker_ping_far.ogg'}
+				wave: {volume: 1., src: settings.moduleAsset('sounds/motion_tracker_wave.ogg')},
+				close: {volume: 1., src: settings.moduleAsset('sounds/motion_tracker_ping_close.ogg')},
+				medium: {volume: 1., src: settings.moduleAsset('sounds/motion_tracker_ping_medium.ogg')},
+				far: {volume: 1., src: settings.moduleAsset('sounds/motion_tracker_ping_far.ogg')}
 			}
 		};
 	}
@@ -145,8 +193,13 @@ Hooks.on('controlToken', (_token) =>
     
 	static APPEARANCE(user = game.user)
 	{
-		let userAppearance = user.getFlag(settings.REGISTER_CODE, 'appearance');
-		return mergeObject(MotionTracker.DEFAULT_APPEARANCE(user), userAppearance);
+			let userAppearance = {};
+			try {
+				// Only attempt flag retrieval if module is active in game.modules
+				const modActive = game.modules?.get?.(settings.REGISTER_CODE)?.active;
+				if(modActive && user?.getFlag) userAppearance = user.getFlag(settings.REGISTER_CODE, 'appearance') || {};
+			} catch(e) { /* ignore, default appearance will be used */ }
+			return mergeObject(MotionTracker.DEFAULT_APPEARANCE(user), userAppearance);
 	}
     
 	static ALL_CUSTOMIZATION(user = game.user)
@@ -164,14 +217,53 @@ Hooks.on('controlToken', (_token) =>
 	 */
 	constructor()
 	{
+		mtDebug('MotionTracker constructor start');
 		this.window = null;
 		this.openCloseListeners = [];
+		// Ensure controls bar updates active state when window opens/closes
+		this.openCloseListeners.push(() => ui.controls?.render(true));
 		this.useFakeSignals = MotionTracker.CONFIG.general.useFakeSignals;
 		this.enableFastTokenChange = MotionTracker.CONFIG.general.enableFastTokenChange;
 		this.enableInverseStatus = MotionTracker.CONFIG.general.enableInverseStatus;
+		
+		console.log('MotionTracker: Constructor - FTC config value:', MotionTracker.CONFIG.general.enableFastTokenChange);
+		console.log('MotionTracker: Constructor - FTC set to:', this.enableFastTokenChange);
+		
+		// Add a polling mechanism as a fallback for v13
+		this.lastControlledTokenId = null;
+		this.tokenCheckInterval = setInterval(() => {
+			if (this.enableFastTokenChange && this.window && this.window.rendered && typeof canvas !== 'undefined' && canvas?.tokens) {
+				const controlled = canvas.tokens.controlled || [];
+				const currentTokenId = controlled.length > 0 ? controlled[0].document.actorId : null;
+				
+				if (currentTokenId !== this.lastControlledTokenId) {
+					console.log('MotionTracker: Polling detected token change from', this.lastControlledTokenId, 'to', currentTokenId);
+					this.lastControlledTokenId = currentTokenId;
+					
+					if (currentTokenId && controlled[0]) {
+						// Update the window's reference token
+						this.window.tokenId = currentTokenId;
+						
+						// Update the device's reference if available
+						if (this.window.device) {
+							const actor = game.actors.get(currentTokenId);
+							if (actor) {
+								this.window.device.tokenReference = actor;
+								console.log('MotionTracker: Polling updated device reference to:', actor.name);
+							}
+						}
+						
+						// Send command to update other clients
+						this.window.sendCommand(currentTokenId, 'changeTarget');
+					}
+				}
+			}
+		}, 1000); // Check every 1 second (less frequent than before)
+		
 		this._buildWindow();
 		this._initListeners();
 		this._welcomeMessage();
+		mtDebug('MotionTracker constructor end');
 	}
     
 	/**
@@ -181,6 +273,7 @@ Hooks.on('controlToken', (_token) =>
 	 */
 	_buildWindow()
 	{
+		mtDebug('_buildWindow invoked');
 		this.window = new MotionTrackerWindow(this);
 		this.currentCanvasPosition = MotionTracker.CONFIG.canvasZIndex;
 		this.currentUseHighDPI = MotionTracker.CONFIG.useHighDPI;
@@ -193,8 +286,10 @@ Hooks.on('controlToken', (_token) =>
 	 */
 	_initListeners()
 	{
+		mtDebug('_initListeners setting up socket listeners');
 		game.socket.on('module.motion_tracker', (request) =>
 		{
+			mtDebug('socket received request', request);
 			if(game.user.hasRole(CONST.USER_ROLES.ASSISTANT))
 			{
 				this.window.recvCommand(request);
@@ -205,6 +300,7 @@ Hooks.on('controlToken', (_token) =>
 				{
 					case 'init':
 					{
+						mtDebug('Processing socket:init');
 						const owner = game.users.get(request.ownerId);
 						if(request.ownerId!==game.user.id && owner.role<game.user.role && game.user.hasRole(CONST.USER_ROLES.ASSISTANT))
 							this.open(request.user, request.ownerId, request.tokenReferenceId, request.viewedSceneId);
@@ -212,6 +308,7 @@ Hooks.on('controlToken', (_token) =>
 					}
 					case 'open':
 					{
+						mtDebug('Processing socket:open');
 						if((request.targetId===null || request.targetId===game.user.id))
 						{
 							this.open(request.user, request.ownerId, request.tokenReferenceId, request.viewedSceneId, request.data);
@@ -220,6 +317,7 @@ Hooks.on('controlToken', (_token) =>
 					}
 					case 'close':
 					{
+						mtDebug('Processing socket:close');
 						const sender = game.users.get(request.senderId);
 						if((request.targetId===null || request.targetId===game.user.id) && sender.role>=game.user.role)
 							this.closeAndNotify();
@@ -227,11 +325,13 @@ Hooks.on('controlToken', (_token) =>
 					}
 					case 'changeTarget':
 					{
+						mtDebug('Processing socket:changeTarget');
 						this.window.setData(request.user, request.ownerId, request.tokenReferenceId, request.viewedSceneId);
 						break;
 					}
 					case 'fakeSignals':
 					{
+						mtDebug('Processing socket:fakeSignals');
 						this.window.device.bMakeFakeSignals = !this.window.device.bMakeFakeSignals;
 						if(request.fakedSignals !== undefined)
 						{
@@ -241,6 +341,7 @@ Hooks.on('controlToken', (_token) =>
 					}
 					case 'applyScreenGlitch':
 					{
+						mtDebug('Processing socket:applyScreenGlitch');
 						this.window.device.bApplyGlitchScreen = !this.window.device.bApplyGlitchScreen;
 						break;
 					}
@@ -258,7 +359,7 @@ Hooks.on('controlToken', (_token) =>
 		{
 			if(!game.user.getFlag(settings.REGISTER_CODE,'appearance'))
 			{
-				renderTemplate("modules/motion_tracker/templates/welcomeMessage.html", {}).then((html)=>
+				renderTemplate(settings.moduleAsset("templates/welcomeMessage.html"), {}).then((html)=>
 				{
 					let options = {
 						whisper:[game.user.id],
@@ -271,7 +372,7 @@ Hooks.on('controlToken', (_token) =>
 		}
 		if(game.user != null && !game.user.getFlag(settings.REGISTER_CODE, settings.VERSION))
 		{
-			renderTemplate("modules/motion_tracker/templates/updateMessage.html", {}).then((html)=>
+			renderTemplate(settings.moduleAsset("templates/updateMessage.html"), {}).then((html)=>
 			{
 				let options = {
 					whisper:[game.user.id],
@@ -311,17 +412,39 @@ Hooks.on('controlToken', (_token) =>
 
 	_onControlToken(_token)
 	{
+		console.log('MotionTracker: _onControlToken called with token:', _token);
+		console.log('MotionTracker: Current window exists:', !!this.window);
+		console.log('MotionTracker: Admin rights:', hasAdminRights());
+		console.log('MotionTracker: Current tokenId:', this.window?.tokenId);
+		console.log('MotionTracker: FTC enabled:', this.window?.enableFastTokenChange);
+		
 		if(this.window && hasAdminRights() && (this.window.tokenId === null || this.window.enableFastTokenChange))
 		{
 			let user = game.user;
 			let ownerId = game.user.id;
-			let tokenId = null;
 			let viewedScene = game.user.viewedScene;
+			let tokenId = null;
 			
-			if(tokenId === null && _token!==null)
+			// Get the actor ID from the selected token
+			if(_token !== null && _token !== undefined)
+			{
 				tokenId = _token.document.actorId;
+				console.log('MotionTracker: Setting new reference token ID to:', tokenId);
+			}
+			else
+			{
+				console.log('MotionTracker: No token provided, keeping current reference');
+				return;
+			}
+			
+			// Update the tracker with the new reference token
 			this.window.setData(user, ownerId, tokenId, viewedScene);
 			this.window.sendCommand(/*target id*/tokenId, 'changeTarget');
+			console.log('MotionTracker: Updated tracker reference to new token');
+		}
+		else
+		{
+			console.log('MotionTracker: Not updating tracker - conditions not met');
 		}
 	}
 	/**
@@ -335,6 +458,7 @@ Hooks.on('controlToken', (_token) =>
 	 */
 	async open(user = game.user, ownerId = game.user.id, tokenId = this.window.tokenId, viewedScene = game.user.viewedScene, _data = undefined)
 	{
+		mtDebug('MotionTracker.open called', {user, ownerId, tokenId, viewedScene, _data});
 		this.window.setData(user, ownerId, tokenId, viewedScene);
 		await this.window.render(_data, true);
 		this.openCloseListeners.forEach(function(_callback)
@@ -348,6 +472,15 @@ Hooks.on('controlToken', (_token) =>
 	}
 	close()
 	{
+		mtDebug('MotionTracker.close called');
+		
+		// Clean up the polling interval
+		if (this.tokenCheckInterval) {
+			clearInterval(this.tokenCheckInterval);
+			this.tokenCheckInterval = null;
+			console.log('MotionTracker: Cleaned up token polling interval');
+		}
+		
 		this.window.close();
 	}
 
@@ -364,6 +497,7 @@ Hooks.on('controlToken', (_token) =>
 
 	toggle()
 	{
+		mtDebug('MotionTracker.toggle called (current state rendered='+this.window.rendered+')');
 		if(this.window.rendered)
 		{
 			this.close(game.user.id);
@@ -390,6 +524,7 @@ class MotionTrackerWindow extends Application
 	constructor(_motionTracker, options={})
 	{
 		super(options);
+		mtDebug('MotionTrackerWindow constructor');
 		this.motionTracker = _motionTracker;
 		this.windowElement = null;
 		this.canvas = null;
@@ -399,6 +534,13 @@ class MotionTrackerWindow extends Application
 		this.tokenId = null;
 		this.viewedSceneId = null;
 		this.playerVisibility = [];
+		
+		// Copy FTC and other settings from parent
+		this.enableFastTokenChange = _motionTracker.enableFastTokenChange;
+		this.useFakeSignals = _motionTracker.useFakeSignals;
+		this.enableInverseStatus = _motionTracker.enableInverseStatus;
+		
+		console.log('MotionTrackerWindow: Constructor - FTC copied from parent:', this.enableFastTokenChange);
 	}
 
 	static get defaultOptions()
@@ -407,7 +549,7 @@ class MotionTrackerWindow extends Application
 		{
 			title: game.i18n.localize('MOTIONTRACKER.MotionTrackerDialogTitle'),
 			id: "motion-tracker-window",
-			template: "modules/motion_tracker/templates/motion_tracker_window.html",
+			template: settings.moduleAsset("templates/motion_tracker_window.html"),
 			width: game.settings.get(settings.REGISTER_CODE, 'size'),
 			height: "auto"
 		})
@@ -504,6 +646,7 @@ class MotionTrackerWindow extends Application
 	 ******************************/
 	async _render(_data = undefined, ...args)
 	{
+		mtDebug('MotionTrackerWindow._render called', {_data});
 		if(this.rendered)
 			return;
 		// Render the application and restore focus
@@ -546,6 +689,7 @@ class MotionTrackerWindow extends Application
 
 		if(this.ownerId===game.user.id)
 		{
+			mtDebug('Window owner sending init');
 			this.sendCommand(null, 'init');
 		}
 		this.sendCommand(game.user.id, 'open', 'notify');
@@ -560,6 +704,7 @@ class MotionTrackerWindow extends Application
 
 	deviceIsReady()
 	{
+		mtDebug('deviceIsReady fired');
 		const settingsData = game.settings.get(settings.REGISTER_CODE, 'settings');
 		this.element.find('canvas')[0].className += ' '+settingsData.general.theme;
 	}
@@ -662,6 +807,7 @@ class MotionTrackerWindow extends Application
 
 	recvCommand(request)
 	{
+		mtDebug('MotionTrackerWindow.recvCommand', request);
 		if(request.targetId==null)
 		{
 			game.users.forEach(u =>
@@ -708,6 +854,7 @@ class MotionTrackerWindow extends Application
 
 	sendCommand(target, type, notify=null, object = undefined)
 	{
+		mtDebug('MotionTrackerWindow.sendCommand', {target, type, notify, object});
 		game.socket.emit('module.motion_tracker',
 		{
 			type: type,
@@ -745,6 +892,7 @@ class MotionTrackerWindow extends Application
  
 	closeAndNotify(options)
 	{
+		mtDebug('MotionTrackerWindow.closeAndNotify');
 		this.sendCommand(game.user.id, 'close', 'notify');
 		this.closeDevice();
 		return super.close(options);
@@ -752,6 +900,7 @@ class MotionTrackerWindow extends Application
  
 	close(options)
 	{
+		mtDebug('MotionTrackerWindow.close');
 		this.motionTracker.openCloseListeners.forEach(function(_callback)
 		{
 			_callback(false);
@@ -793,7 +942,230 @@ class MotionTrackerWindow extends Application
 
 	onSettingsChange(data)
 	{
+		mtDebug('MotionTrackerWindow.onSettingsChange', data);
 		if(this.device!==null)
 			this.device.onSettingsChange(data);
 	}
  }
+
+// ===== HOOK REGISTRATIONS (after class definitions) =====
+
+Hooks.on('init', ()=>
+{
+	mtDebug('Hook:init fired');
+	// Ensure we know the actual installed folder (important for forks/renamed dirs)
+	settings.computeModulePath();
+	settings.registerSettings((data)=>
+	{
+		mtDebug('registerSettings callback invoked with data', data);
+		if(game.motion_tracker)
+		{
+			mtDebug('Resizing existing motion_tracker with new size', data);
+			game.motion_tracker.resize(data);
+		}
+	});
+
+	if(game.motion_tracker===undefined || game.motion_tracker===null)
+	{
+		mtDebug('Creating new MotionTracker instance during init');
+		game.motion_tracker = new MotionTracker();
+		// Attempt early migration (in case ready not reached or order issues)
+		migrateAudioPaths('init-post-instantiation');
+	}
+
+	// handlebars helpers
+	// equality check helper
+	try {
+		Handlebars.registerHelper('ife', function (v1, v2, options) {
+			return (v1 === v2) ? options.fn(this) : options.inverse(this);
+		});
+		mtDebug('Registered Handlebars helper: ife');
+	} catch(e) { mtDebug('Failed to register Handlebars helper ife', e); }
+});
+
+Hooks.on('ready', ()=>
+{
+	console.log('MotionTracker: ready hook');
+	mtDebug('Hook:ready fired');
+	
+	// Wait a bit to ensure everything is loaded, then register status effect
+	setTimeout(() => {
+		// Ensure status effect (add or update icon path if already present)
+		try {
+			console.log('MotionTracker: Starting status effect registration');
+			console.log('MotionTracker: Current CONFIG.statusEffects length:', CONFIG.statusEffects.length);
+			console.log('MotionTracker: Available MotionTrackerDevice:', !!MotionTrackerDevice);
+			console.log('MotionTracker: Current PATH:', settings.PATH);
+			
+			// Ensure path is computed
+			settings.computeModulePath();
+			console.log('MotionTracker: PATH after computeModulePath:', settings.PATH);
+			
+			console.log('MotionTracker: MotionTrackerDevice.STATUS_MOTIONLESS:', MotionTrackerDevice.STATUS_MOTIONLESS);
+			
+			const effectId = MotionTrackerDevice.STATUS_MOTIONLESS.id;
+			console.log('MotionTracker: Looking for existing effect with id:', effectId);
+			
+			let existing = CONFIG.statusEffects.find(e => e.id === effectId);
+			console.log('MotionTracker: Existing effect found:', existing);
+			
+			const newIcon = settings.moduleAsset('textures/motion_tracker_status_ico.webp');
+			console.log('MotionTracker: New icon path:', newIcon);
+			
+			// Clean up any old status effects with problematic IDs
+			CONFIG.statusEffects = CONFIG.statusEffects.filter(e => e.id !== 'MotionTracker.motionless');
+			console.log('MotionTracker: Removed old MotionTracker.motionless effects');
+			
+			if(existing) { 
+				console.log('MotionTracker: Updating existing effect icon from', existing.icon, 'to', newIcon);
+				existing.icon = newIcon; 
+			}
+			else {
+				const newEffect = {...MotionTrackerDevice.STATUS_MOTIONLESS, icon: newIcon};
+				console.log('MotionTracker: Adding new status effect:', newEffect);
+				CONFIG.statusEffects.push(newEffect);
+			}
+			
+			console.log('MotionTracker: Final CONFIG.statusEffects length:', CONFIG.statusEffects.length);
+			console.log('MotionTracker: Status effect registration completed successfully');
+		} catch(e) { 
+			console.error('MotionTracker: Status effect registration failed with error:', e);
+			mtDebug('Status effect registration failed', e); 
+		}
+	}, 100);
+
+	// Disabled: UI fallbacks - using primary renderSceneControls hook for button placement
+	// setTimeout(() => {
+	// 	if(!hasAdminRights()) return;
+	// 	const list = ui.controls?.controls;
+	// 	if(Array.isArray(list) && !list.some(c => c.tools?.some(t => t.name==='motion-tracker'))) {
+	// 		const added = injectMotionTrackerTool(list);
+	// 		if(added) { mtDebug('Fallback injection (controls array) succeeded'); ui.controls.render(true); }
+	// 	}
+	// }, 250);
+
+	// Disabled: floating button fallback - using primary toolbar button placement
+	// setTimeout(() => { if(hasAdminRights()) ensureFloatingButton(); }, 800);
+
+	// Add global debug and utility functions
+	window.motionTrackerRefreshStatusEffect = () => {
+		console.log('MotionTracker: Manually refreshing status effect...');
+		const newIcon = settings.moduleAsset('textures/motion_tracker_status_ico.webp');
+		const newEffect = {
+			id: 'motionless',
+			name: 'Motionless',
+			label: 'Motionless',
+			icon: newIcon,
+			description: 'This token does not appear on motion trackers'
+		};
+		
+		// Clean up any problematic effects
+		CONFIG.statusEffects = CONFIG.statusEffects.filter(e => e.id !== 'MotionTracker.motionless' && e.id !== '');
+		
+		// Add or update the effect
+		const existingIndex = CONFIG.statusEffects.findIndex(e => e.id === 'motionless');
+		if (existingIndex >= 0) {
+			CONFIG.statusEffects[existingIndex] = newEffect;
+		} else {
+			CONFIG.statusEffects.push(newEffect);
+		}
+		
+		console.log('MotionTracker: Status effect refreshed');
+		return newEffect;
+	};
+	
+	window.motionTrackerCheckFTC = () => {
+		console.log('MotionTracker: === Fast Token Change Debug Info ===');
+		console.log('MotionTracker: FTC enabled in config:', MotionTracker.CONFIG.general.enableFastTokenChange);
+		console.log('MotionTracker: FTC enabled in window:', game.motion_tracker?.window?.enableFastTokenChange);
+		console.log('MotionTracker: Current window exists:', !!game.motion_tracker?.window);
+		console.log('MotionTracker: Current tokenId:', game.motion_tracker?.window?.tokenId);
+		if (typeof canvas !== 'undefined' && canvas?.tokens) {
+			console.log('MotionTracker: Selected tokens:', canvas.tokens.controlled.map(t => ({id: t.id, actorId: t.document.actorId, name: t.name})));
+		}
+		
+		if (game.motion_tracker?.window) {
+			game.motion_tracker.window.enableFastTokenChange = true;
+			console.log('MotionTracker: Enabled FTC for this session');
+		}
+		
+		return game.motion_tracker?.window?.enableFastTokenChange;
+	};
+
+	// Auto-run the fix functions after everything is loaded
+	setTimeout(() => {
+		if (window.motionTrackerRefreshStatusEffect) {
+			console.log('MotionTracker: Auto-running status effect refresh...');
+			window.motionTrackerRefreshStatusEffect();
+		}
+		
+		if (window.motionTrackerCheckFTC) {
+			console.log('MotionTracker: Auto-running FTC enablement...');
+			window.motionTrackerCheckFTC();
+		}
+		
+		console.log('MotionTracker: Auto-fixes completed');
+	}, 2000); // Wait 2 seconds after ready to ensure everything is loaded
+
+	// Attempt migration 
+	try { migrateAudioPaths('ready'); } catch(e) { mtDebug('migrateAudioPaths threw during ready', e); }
+});
+
+Hooks.on('updatePlayer', () =>
+{
+	if(game.motion_tracker)
+	{
+		game.motion_tracker._onPlayerUpdate();
+	}
+});
+
+Hooks.on('controlToken', (_token) =>
+{
+	console.log('MotionTracker: controlToken hook fired with token:', _token?.name, _token?.id);
+	if(game.motion_tracker)
+	{
+		// If FTC is enabled and tracker is open, update the reference token and refresh
+		if (game.motion_tracker.window && 
+			game.motion_tracker.window.enableFastTokenChange && 
+			game.motion_tracker.window.rendered) {
+			
+			const newTokenId = _token?.document?.actorId;
+			if (newTokenId) {
+				console.log('MotionTracker: Updating reference token to:', newTokenId, 'for token:', _token.name);
+				
+				// Update the reference token in the window
+				game.motion_tracker.window.tokenId = newTokenId;
+				
+				// Update the device's token reference if it exists
+				if (game.motion_tracker.window.device) {
+					// Find the actor for the new token
+					const actor = game.actors.get(newTokenId);
+					if (actor) {
+						game.motion_tracker.window.device.tokenReference = actor;
+						console.log('MotionTracker: Updated device reference to actor:', actor.name);
+					}
+				}
+				
+				// Send a command to update other clients if needed
+				game.motion_tracker.window.sendCommand(newTokenId, 'changeTarget');
+			}
+		}
+		
+		// Keep the original method call as backup
+		game.motion_tracker._onControlToken(_token);
+	}
+});
+
+// Monitor token control changes (only after canvas is ready)
+Hooks.once('canvasReady', () => {
+	console.log('MotionTracker: Canvas ready, setting up token monitoring');
+	
+	if (canvas?.tokens?.on) {
+		canvas.tokens.on('controlToken', (token, controlled) => {
+			console.log('MotionTracker: canvas.tokens.controlToken event:', token?.name, 'controlled:', controlled);
+			if (controlled && game.motion_tracker) {
+				game.motion_tracker._onControlToken(token);
+			}
+		});
+	}
+});

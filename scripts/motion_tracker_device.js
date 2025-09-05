@@ -196,13 +196,24 @@ export class MotionTrackerDevice
 	static SCREEN_ADDITIONAL_CANVAS_HEIGHT = 64./1024;
 	static BACKGROUND_MT_PADDING_SCALE_TOTAL = 0.125;
 
-	static STATUS_MOTIONLESS = {
-		id: 'MotionTracker.motionless',
-		label: 'MotionTracker.motionless',
-		icon: 'modules/motion_tracker/textures/motion_tracker_status_ico.webp'
-	};
+	static STATUS_MOTIONLESS = (() => {
+		// Use a simple ID without dots for better v13 compatibility
+		const iconPath = settings.moduleAsset('textures/motion_tracker_status_ico.webp');
+		console.log('MotionTracker: STATUS_MOTIONLESS icon path computed as:', iconPath);
+		return {
+			id: 'motionless',  // Simplified ID - no dots which can cause issues in v13
+			name: 'Motionless',
+			label: 'Motionless',
+			icon: iconPath,
+			description: 'This token does not appear on motion trackers'
+		};
+	})();
 
-	static STATUS_MANDATORY = [MotionTrackerDevice.STATUS_MOTIONLESS.id, CONFIG.Combat.defeatedStatusId];
+	static STATUS_MANDATORY = [
+		MotionTrackerDevice.STATUS_MOTIONLESS.id, 
+		'MotionTracker.motionless',  // Backward compatibility with old ID
+		CONFIG.Combat.defeatedStatusId
+	];
 
 	static THEME_LIST = ['M314', 'Arious'];
 	static THEMES_DATA =
@@ -291,10 +302,10 @@ export class MotionTrackerDevice
 		{
 			background:
 			{
-				M314: 'modules/motion_tracker/textures/motion_tracker_m314_background.png',
-				Arious:  'modules/motion_tracker/textures/motion_tracker_arious_background.png'
+				M314: settings.moduleAsset('textures/motion_tracker_m314_background.png'),
+				Arious:  settings.moduleAsset('textures/motion_tracker_arious_background.png')
 			},
-			ping: 'modules/motion_tracker/textures/motion_tracker_ping.webp',
+			ping: settings.moduleAsset('textures/motion_tracker_ping.webp'),
 		};
 		this.loadTextures();
 	}
@@ -319,12 +330,15 @@ export class MotionTrackerDevice
 
 		const configTheme = MotionTrackerDevice.THEMES_DATA[conf.general.theme];
 
-		//Create the `cat` sprite
-		PIXI.utils.TextureCache[this.textures.background[conf.general.theme]].baseTexture.alphaMode = PIXI.ALPHA_MODES.NO_PREMULTIPLIED_ALPHA;
-		PIXI.utils.TextureCache[this.textures.background[conf.general.theme]].baseTexture.update();
+		//Create the sprite background
+		const backgroundTexture = PIXI.Texture.from(this.textures.background[conf.general.theme]);
+		if(backgroundTexture.baseTexture) {
+			backgroundTexture.baseTexture.alphaMode = PIXI.ALPHA_MODES.NO_PREMULTIPLIED_ALPHA;
+			backgroundTexture.baseTexture.update();
+		}
 		if(this.pixi.sprite_background===null)
 		{
-			MotionTrackerDevice.uniformsBackground.uSampler = PIXI.utils.TextureCache[this.textures.background[conf.general.theme]];
+			MotionTrackerDevice.uniformsBackground.uSampler = backgroundTexture;
 			const backgroundShdr = PIXI.Shader.from(null, configTheme.shaders.background, MotionTrackerDevice.uniformsBackground);
 			const QuadGeometry = new PIXI.Geometry()
 			    .addAttribute('aVertexPosition', // the attribute name
@@ -354,7 +368,7 @@ export class MotionTrackerDevice
 		{
 			for(let i = 0;i<this.signalsMax;++i)
 			{
-				this.pixi.sprites_signals[i] = new PIXI.Sprite(PIXI.utils.TextureCache[this.textures.ping]);
+				this.pixi.sprites_signals[i] = new PIXI.Sprite(PIXI.Texture.from(this.textures.ping));
 				this.pixi.sprites_signals[i].x = 0;
 				this.pixi.sprites_signals[i].y = 0;
 				this.pixi.sprites_signals[i].anchor.set(0.5, 0.5);
@@ -370,16 +384,19 @@ export class MotionTrackerDevice
 		// PIXI context creation
 		if(this.pixi.app === null)
 		{
-			this.pixi.app = new PIXI.Application(
-				{
-					width: SIZE, height: SIZE+MotionTrackerDevice.SCREEN_ADDITIONAL_CANVAS_HEIGHT,
-					backgroundColor: 0x000000ff, clearBeforeRender: true
-				});
+			this.pixi.app = new PIXI.Application({
+				width: SIZE, 
+				height: SIZE+MotionTrackerDevice.SCREEN_ADDITIONAL_CANVAS_HEIGHT,
+				backgroundAlpha: 1,
+				background: 0x000000,
+				antialias: false,
+				autoDensity: true
+			});
 		}
 		
 		this.pixi.app.stage.removeChildren();
 
-		this.container.appendChild(this.pixi.app.view);
+		this.container.appendChild(this.pixi.app.canvas || this.pixi.app.view);
 
 		// setup base
 		this.pixi.app.renderer.background.color = 0x000000;
